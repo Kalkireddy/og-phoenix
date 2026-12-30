@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: og-redis
+  labels:
+    app.kubernetes.io/name: og-redis
+  annotations:
+    argocd.argoproj.io/sync-wave: "0" # must run before the apps
+spec:
+  replicas: 1 # two pods would be two separate queues
+  strategy:
+    type: Recreate # stop the old pod first, never two at once
+  selector:
+    matchLabels: # must match the pod labels below
+      app.kubernetes.io/name: og-redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: og-redis
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false # Redis never calls the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # the redis user in this image
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault # block dangerous Linux system calls
+      containers:
+        - name: redis
+          image: public.ecr.aws/docker/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          args: ["--save", "", "--appendonly", "no"] # never write to disk
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe: # does Redis answer? It should print PONG
+            exec:
+              command: ["redis-cli", "ping"]
+          livenessProbe: # is the port open?
+            tcpSocket:
+              port: redis
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: og-redis # same name as OG_REDIS_HOST
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  type: ClusterIP # reachable only inside the cluster
+  selector: # must match the pod labels above
+    app.kubernetes.io/name: og-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

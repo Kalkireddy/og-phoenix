@@ -1,0 +1,14 @@
+target/
+.idea/
+*.iml
+.DS_Store
+tfplan
+*.tfplan
+# Terraform
+.terraform/
+terraform.tfvars
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+crash.log

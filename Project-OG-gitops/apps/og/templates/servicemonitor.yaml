@@ -1,0 +1,20 @@
+# Tells Prometheus which apps to ask for metrics, one ServiceMonitor per app with "metrics: true"
+{{- range $name, $app := .Values.apps }}
+{{- if $app.metrics }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2" # together with the apps
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }} # finds the Service with this label
+  endpoints:
+    - port: http # the port name in the Service
+      path: /metrics
+      interval: 30s
+{{- end }}
+{{- end }}

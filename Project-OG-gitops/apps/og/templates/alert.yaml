@@ -1,0 +1,22 @@
+# Fires when customers notice a slow site: more than 5% of order requests take over 500 ms
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: og
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  groups:
+    - name: og
+      rules:
+        - alert: OgOrdersSlow
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(og_order_duration_seconds_bucket{namespace="{{ .Release.Namespace }}"}[2m]))
+            ) > 0.5
+          for: 2m # one slow moment is no alarm
+          labels:
+            severity: warning
+          annotations:
+            summary: Orders are slow
+            description: More than 5% of order requests take longer than 500 ms. Start with the OG Orders dashboard.

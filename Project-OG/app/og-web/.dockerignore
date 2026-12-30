@@ -1,0 +1,7 @@
+*
+!nginx.conf
+!security-headers.conf
+!index.html
+!style.css
+!app.js
+!config.js

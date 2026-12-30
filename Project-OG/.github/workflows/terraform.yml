@@ -1,0 +1,157 @@
+name: terraform
+
+on:
+  pull_request: # only when a PR changes these files
+    paths:
+      - "infra/envs/dev/**"
+      - "infra/envs/dev-platform/**"
+      - "infra/modules/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch: # the Run workflow button
+    inputs:
+      action:
+        description: What to do with dev
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan # a careless click changes nothing
+
+permissions:
+  contents: read
+  id-token: write # OIDC login to AWS
+
+concurrency:
+  group: terraform-dev # one run at a time
+  cancel-in-progress: false # never kill a running apply
+
+defaults:
+  run:
+    working-directory: infra/envs/dev
+
+env:
+  TF_VAR_admin_cidr: ${{ secrets.ADMIN_CIDR }}
+
+jobs:
+  # Pull requests only: check the code, change nothing
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/og-terraform-plan # read-only
+          aws-region: ap-south-1
+      - run: terraform fmt -check -recursive ../..
+      - name: Validate dev-platform
+        working-directory: infra/envs/dev-platform
+        run: |
+          terraform init -input=false -backend=false
+          terraform validate
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform plan -input=false -lock=false
+
+  # Destroy, step 1: remove the app, its load balancer and Argo CD while the cluster still exists
+  platform-down:
+    if: github.ref == 'refs/heads/main' && inputs.action == 'destroy'
+    runs-on: codebuild-og-dev-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: infra/envs/dev-platform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/og-terraform-ci
+          aws-region: ap-south-1
+      - run: aws eks update-kubeconfig --name og-dev --region ap-south-1
+      - name: Delete the app and its load balancer
+        run: |
+          # Empty if Argo CD was never installed, for example after a failed apply
+          crd=$(kubectl get crd applications.argoproj.io --ignore-not-found -o name)
+          if [ -n "$crd" ]; then
+            kubectl delete application root -n argocd --ignore-not-found # first, or it creates og again
+            kubectl delete application og -n argocd --ignore-not-found --timeout=600s
+          fi
+      - name: Wait until the DNS record is gone
+        run: |
+          zone=$(aws route53 list-hosted-zones-by-name --dns-name og.shivdevops.cloud --query 'HostedZones[0].Id' --output text)
+          for _ in $(seq 1 18); do # up to 3 minutes, external-dns checks every minute
+            left=$(aws route53 list-resource-record-sets --hosted-zone-id "$zone" --query "ResourceRecordSets[?Name=='og.shivdevops.cloud.' && Type=='A'].Name" --output text)
+            if [ -z "$left" ]; then exit 0; fi
+            echo "Still there: $left"
+            sleep 10
+          done
+          exit 1
+      - name: No load balancer may be left in the VPC
+        run: |
+          vpc=$(aws eks describe-cluster --name og-dev --query cluster.resourcesVpcConfig.vpcId --output text)
+          left=$(aws elbv2 describe-load-balancers --query "LoadBalancers[?VpcId=='$vpc'].LoadBalancerName" --output text)
+          if [ -n "$left" ]; then
+            echo "Still there: $left"
+            exit 1
+          fi
+      - run: terraform init -input=false
+      - run: terraform destroy -input=false -auto-approve
+
+  # The button: plan, apply or destroy dev
+  change:
+    needs: platform-down
+    if: >-
+      !cancelled() && needs.platform-down.result != 'failure' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/og-terraform-ci
+          aws-region: ap-south-1
+      - run: terraform init -input=false
+      - run: terraform plan -input=false -out=tfplan ${{ inputs.action == 'destroy' && '-destroy' || '' }}
+      - run: terraform apply -input=false tfplan
+        if: inputs.action == 'apply' || inputs.action == 'destroy'
+
+  # Apply, step 2: install Argo CD into the new cluster
+  platform-up:
+    needs: change
+    if: >-
+      !cancelled() && needs.change.result == 'success' &&
+      github.ref == 'refs/heads/main' && inputs.action == 'apply'
+    runs-on: codebuild-og-dev-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: infra/envs/dev-platform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/og-terraform-ci
+          aws-region: ap-south-1
+      - run: terraform init -input=false
+      - run: terraform plan -input=false -out=tfplan
+      - run: terraform apply -input=false tfplan
+      - run: aws eks update-kubeconfig --name og-dev --region ap-south-1
+      - run: kubectl get pods -n argocd
+      - name: Every Argo CD app must be Synced and Healthy
+        run: |
+          # root is Synced only when all child apps exist, so after this --all finds every app
+          kubectl wait application/root -n argocd --for=jsonpath='{.status.sync.status}'=Synced --timeout=600s
+          kubectl wait application --all -n argocd --for=jsonpath='{.status.sync.status}'=Synced --timeout=600s
+          kubectl wait application --all -n argocd --for=jsonpath='{.status.health.status}'=Healthy --timeout=600s

@@ -1,0 +1,43 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: load-balancer-controller
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1" # before the app (2): its Ingress needs this controller
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://aws.github.io/eks-charts
+    chart: aws-load-balancer-controller
+    targetRevision: 3.7.1 # same version as the IAM policy in Terraform
+    helm:
+      releaseName: aws-load-balancer-controller
+      valuesObject:
+        clusterName: og-dev
+        region: ap-south-1
+        vpcTags:
+          Name: og-dev # not the VPC ID, it changes with every rebuild
+        serviceAccount:
+          name: aws-load-balancer-controller # must match the role in Terraform
+        enableServiceMutatorWebhook: false # we have no Service of type LoadBalancer
+        enableCertManager: true # cert-manager makes the certificate, not this chart
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

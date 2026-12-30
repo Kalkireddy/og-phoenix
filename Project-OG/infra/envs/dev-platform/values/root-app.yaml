@@ -1,0 +1,15 @@
+applications:
+  root:                
+    namespace: argocd
+    project: default # lab shortcut: allows every repo and cluster. Production has one project per team
+    source: 
+      repoURL: git@github.com:Kalkireddy/Project-OG-gitops.git
+      targetRevision: main
+      path: root
+    destination: 
+      server: https://kubernetes.default.svc # the cluster Argo CD runs in
+      namespace: argocd
+    syncPolicy:
+      automated:
+        prune: true # delete what was removed from Git
+        selfHeal: true # undo manual changes in the cluster

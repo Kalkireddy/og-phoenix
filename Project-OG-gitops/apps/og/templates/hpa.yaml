@@ -1,0 +1,27 @@
+{{- range $name, $app := .Values.apps }}
+{{- if $app.maxReplicas }}
+
+---
+
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  annotations: 
+    argocd.argoproj.io/sync-wave: "3" # after the Deployment (2)
+spec: 
+  scaleTargetRef: # what it scales
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  minReplicas: {{ $app.replicas }}
+  maxReplicas: {{ $app.maxReplicas }}
+  metrics: 
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70 # percent of the CPU request
+{{- end }}
+{{- end }}

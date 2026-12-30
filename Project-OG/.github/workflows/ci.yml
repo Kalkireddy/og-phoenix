@@ -1,0 +1,105 @@
+name: ci # must not be "terraform": the admin role trusts that workflow name
+
+on:
+  pull_request: # before the merge: tests, builds and scans, but doesn't push
+    paths:
+      - "app/**"
+      - ".trivyignore" 
+      - ".github/workflows/ci.yml" 
+
+  push: # after the merge: the same, then pushes to ECR
+    branches: [main]
+    paths: # Terraform changes don't use up minutes here
+      - "app/**"
+      - ".trivyignore"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+  id-token: write # OIDC login to AWS
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: 123456789012.dkr.ecr.ap-south-1.amazonaws.com
+  TAG: ${{ github.sha }} # the commit ID
+
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm # the nodes are ARM, an Intel image would fail there with "exec format error"
+    timeout-minutes: 20 # stops a stuck job, so it can't use up the free minutes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      - name: Test and package
+        working-directory: app
+        run: ./mvnw -B clean verify # a failed test stops the job here, so no image is built
+        
+      - name: build images
+        run: |
+          for app in og-api og-worker og-web; do
+            docker build -t "$REGISTRY/$app:$TAG" "app/$app"
+          done  
+      - name: Scan images
+        run: |
+          for app in og-api og-worker og-web; do
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v trivy-cache:/root/.cache \
+              -v "$PWD/.trivyignore:/.trivyignore:ro" \
+              aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+              image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+              --exit-code 1 --ignorefile /.trivyignore "$REGISTRY/$app:$TAG"
+          done
+          
+      - name: Log in to AWS
+        if: github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/og-github-ci
+          aws-region: ap-south-1
+
+      - name: Log in to ECR
+        if: github.ref == 'refs/heads/main'
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - name: Push images
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for app in og-api og-worker og-web; do
+            docker push "$REGISTRY/$app:$TAG"
+          done
+  deploy:
+    needs: build # only after all three images are in ECR
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {} # GitHub's own token gets no rights, the deploy key does the work
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Kalkireddy/Project-OG-gitops
+          ref: main
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+
+      - name: Write the new image tag
+        run: |
+          FILE=apps/og/values-dev.yaml
+          sed -i "s/^  tag: .*/  tag: \"$TAG\"/" "$FILE"
+          grep -q "^  tag: \"$TAG\"$" "$FILE" # stop if the line wasn't found
+          if git diff --quiet; then
+            echo "Tag is already $TAG, nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Deploy image $TAG"
+          git push

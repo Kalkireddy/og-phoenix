@@ -1,0 +1,55 @@
+host: "" # set per environment
+
+image:
+  registry: 123456789012.dkr.ecr.ap-south-1.amazonaws.com
+  tag: "" # set per environment
+
+db:
+  host: "" # set per environment
+  passwordSecret: "" 
+
+
+apps:
+  og-web:
+    replicas: 2
+    drainSeconds: 15 # keep serving while the load balancer removes the pod
+    port: 8080
+    readinessPath: /healthz
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 64Mi
+ 
+  og-api:
+    replicas: 2
+    maxReplicas: 4 # gets an HPA: replicas is the minimum, this is the maximum
+    drainSeconds: 15
+    port: 8080
+    readinessPath: /ready # also checks Postgres and Redis
+    slowStart: true # Java gets a startup probe
+    useSettings: true # gets the database and redis settings
+    metrics: true    
+    shutdownSeconds: 50 # 15 sleep + 30 for open requests + 5 spare
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 512Mi
+    
+  og-worker:
+    replicas: 1
+    port: 8081
+    readinessPath: /ready
+    slowStart: true
+    useSettings: true
+    metrics: true # Prometheus reads /metrics
+    shutdownSeconds: 35 # finish the current order first
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 512Mi

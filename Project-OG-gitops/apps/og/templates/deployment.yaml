@@ -1,0 +1,83 @@
+# One Deployment for each app listed under "apps" in values.yaml
+{{- range $name, $app := .Values.apps }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }} # og-web, og-api or og-worker
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2" # apps come last: settings (0), migration (1), apps (2)
+spec:
+  {{- if not $app.maxReplicas }}
+  replicas: {{ $app.replicas }} # left out when an HPA sets the number
+  {{- end }}
+  selector:
+    matchLabels: # must match the pod labels below
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      enableServiceLinks: false # else a Service og-redis creates OG_REDIS_PORT and breaks our own setting
+      automountServiceAccountToken: false # the app never calls the Kubernetes API, so no token to steal
+      terminationGracePeriodSeconds: {{ $app.shutdownSeconds | default 30 }} # time to stop before it is killed
+      securityContext:
+        runAsNonRoot: true # refuse to start as root
+        runAsUser: 65532 # same user as in the Dockerfile
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault # block dangerous Linux system calls
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.image.registry }}/{{ $name }}:{{ required "image.tag is required" $.Values.image.tag }}"
+          ports:
+            - name: http # the probes use this name, not the number
+              containerPort: {{ $app.port }}
+          {{- if $app.drainSeconds }}
+          lifecycle:
+            preStop: # runs before the stop signal
+              sleep:
+                seconds: {{ $app.drainSeconds }}
+          {{- end }}             
+          {{- if $app.useSettings }}
+          envFrom:
+            - configMapRef:
+                name: og-settings
+            - secretRef:
+                name: og-db
+          {{- end }}
+          {{- if $app.slowStart }}
+          startupProbe: # the other probes wait until this one passes
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30 # 30 x 5 = up to 150 seconds to start
+          {{- end }}
+          readinessProbe: # can it take traffic? If not, it gets none but keeps running
+            httpGet:
+              path: {{ $app.readinessPath }}
+              port: http
+            periodSeconds: 5
+          livenessProbe: # is it alive? After 3 failures in a row, restart it
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false # can't gain more rights, for example through sudo
+            readOnlyRootFilesystem: true # nobody can change files in the container
+            capabilities:
+              drop: ["ALL"] # none of root's special powers
+          volumeMounts:
+            - name: tmp # must match the volume name below
+              mountPath: /tmp # the only writable folder
+      volumes:
+        - name: tmp
+          emptyDir: {} # nginx and Java write here
+{{- end }}

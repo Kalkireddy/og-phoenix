@@ -1,0 +1,92 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1" # after cert-manager and External Secrets (0), before the app (2)
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 96.8.2
+    helm:
+      releaseName: monitoring
+      valuesObject:
+        fullnameOverride: monitoring # short names, such as monitoring-prometheus
+
+        # AWS runs these or hides them, so Prometheus can't reach them
+        kubeControllerManager:
+          enabled: false
+        kubeScheduler:
+          enabled: false
+        kubeEtcd:
+          enabled: false
+        kubeProxy:
+          enabled: false
+
+        prometheusOperator:
+          admissionWebhooks:
+            certManager:
+              enabled: true # same fix as for the load balancer controller
+
+        prometheus:
+          prometheusSpec:
+            retention: 24h # no disk in dev, the data is gone after every destroy
+            serviceMonitorSelectorNilUsesHelmValues: false # accept ServiceMonitors from every app
+            ruleSelectorNilUsesHelmValues: false # accept alert rules from every app
+            resources:
+              requests:
+                cpu: 100m
+                memory: 512Mi
+              limits:
+                memory: 1536Mi
+
+        grafana:
+          admin:
+            existingSecret: grafana-admin # created by the ExternalSecret below
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+
+        extraManifests:
+          - apiVersion: external-secrets.io/v1
+            kind: ExternalSecret
+            metadata:
+              name: grafana-admin
+              namespace: monitoring
+            spec:
+              refreshInterval: 1h
+              secretStoreRef:
+                kind: ClusterSecretStore
+                name: aws
+              target:
+                name: grafana-admin
+                template:
+                  mergePolicy: Merge # add the user name to the password from AWS
+                  data:
+                    admin-user: admin
+              data:
+                - secretKey: admin-password
+                  remoteRef:
+                    key: og/dev/grafana-admin-password
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true # some of its CRDs are too big for a normal apply
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

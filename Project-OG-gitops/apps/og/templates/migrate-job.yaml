@@ -1,0 +1,51 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: og-migrate
+  annotations:
+    argocd.argoproj.io/hook: Sync # runs on every deployment
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation # delete the old job first
+    argocd.argoproj.io/sync-wave: "1" # after the settings, before the apps
+spec:
+  backoffLimit: 3 # try again 3 times, then fail
+  activeDeadlineSeconds: 300 # give up after 5 minutes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: og-migrate
+    spec:
+      restartPolicy: Never # a failed pod stays, so its logs can be read
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.registry }}/og-api:{{ required "image.tag is required" .Values.image.tag }}"
+          args: ["migrate"] # create the tables, then exit
+          envFrom:
+            - configMapRef:
+                name: og-settings
+            - secretRef:
+                name: og-db
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {} # Java writes here

@@ -1,0 +1,77 @@
+# Shared defaults, imported by og-api and og-worker. Everything environment-specific comes
+# from environment variables; there are deliberately no defaults for hosts or credentials.
+og:
+  db:
+    url: ${OG_DB_URL}
+    username-secret: OG_DB_USERNAME
+    password-secret: OG_DB_PASSWORD
+  secrets:
+    ttl: 5m
+  stream:
+    key: og:orders
+    group: og-workers
+
+spring:
+  main:
+    banner-mode: off
+  data:
+    redis:
+      repositories:
+        enabled: false # Redis is a queue and chaos store here, not a repository backend
+      host: ${OG_REDIS_HOST}
+      port: ${OG_REDIS_PORT}
+      password: ${OG_REDIS_PASSWORD:}
+      timeout: 5s
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    # Migrations run as a separate execution (`java -jar og-api.jar migrate`), never on startup.
+    enabled: false
+  mvc:
+    problemdetails:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+server:
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      base-path: /
+      exposure:
+        include: health,info,prometheus
+      path-mapping:
+        prometheus: metrics
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          # Process state only. A Postgres or Redis blip must not restart the pod.
+          include: livenessState
+          additional-path: server:/healthz
+        readiness:
+          include: readinessState,db,redis
+          additional-path: server:/ready
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: 1.0
+  # Traces are exported only when MANAGEMENT_OTLP_TRACING_ENDPOINT is set
+  # (e.g. http://otel-collector:4318/v1/traces).

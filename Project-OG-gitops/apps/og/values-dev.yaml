@@ -1,0 +1,8 @@
+host: og.shivdevops.cloud
+
+image:
+  tag: "4979aea9f45842ac9615fa0251cdf688cd40fa58"
+
+db: 
+  host: og-dev.example.ap-south-1.rds.amazonaws.com
+  passwordSecret: og/dev/db-password # name in Secrets Manager

@@ -1,0 +1,25 @@
+spring:
+  application:
+    name: og-worker
+  config:
+    import: classpath:og-common.yaml
+
+server:
+  port: ${OG_HTTP_PORT:8081}
+
+og:
+  worker:
+    # Pod name in Kubernetes; unique fallback elsewhere.
+    consumer-name: ${HOSTNAME:worker-${random.uuid}}
+    auto-start: true
+    payment-latency: 200ms
+    payment-failure-pct: 0
+    max-attempts: 4
+    backoff-initial: 500ms
+    backoff-max: 10s
+    # Pending entries idle this long belong to a dead consumer and are claimed.
+    claim-min-idle: 60s
+    claim-interval: 30s
+    poll-timeout: 2s
+    # Must stay under spring.lifecycle.timeout-per-shutdown-phase (30s).
+    shutdown-timeout: 25s

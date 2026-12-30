@@ -1,0 +1,33 @@
+# One load balancer for the whole app. og-worker isn't here: it reads from the queue
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: og
+  annotations:
+    argocd.argoproj.io/sync-wave: "3" # created after the apps (2), deleted before them
+    alb.ingress.kubernetes.io/scheme: internet-facing # the default is internal
+    alb.ingress.kubernetes.io/target-type: ip # straight to the pods
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz # the default is /
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443" # HTTP only redirects to HTTPS
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09 # TLS 1.2 and 1.3 only
+spec:
+  ingressClassName: alb # our load balancer controller handles it
+  rules:
+    - host: {{ required "host is required" .Values.host }}
+      http:
+        paths:
+          - path: /orders # also /orders/123
+            pathType: Prefix
+            backend:
+              service:
+                name: og-api
+                port:
+                  name: http
+          - path: / # everything else
+            pathType: Prefix
+            backend:
+              service:
+                name: og-web
+                port:
+                  name: http

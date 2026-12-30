@@ -1,0 +1,17 @@
+{{- range $name, $app := .Values.apps }}
+{{- if gt (int $app.replicas) 1 }}
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  maxUnavailable: 1 # at most one pod down during planned work
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+{{- end }}
+{{- end }}

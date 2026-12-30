@@ -1,0 +1,10 @@
+# Grafana loads every ConfigMap with the label below as a dashboard
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: og-dashboard
+  labels:
+    grafana_dashboard: "1"
+data:
+  og.json: |-
+{{ .Files.Get "dashboards/og.json" | indent 4 }}

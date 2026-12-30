@@ -1,0 +1,52 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-dns
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0" # before the app (2), so it sees the Ingress at once
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes-sigs.github.io/external-dns/
+    chart: external-dns
+    targetRevision: 1.24.0 # external-dns 0.24.0
+    helm:
+      releaseName: external-dns
+      valuesObject:
+        provider:
+          name: aws
+        env:
+          - name: AWS_DEFAULT_REGION
+            value: ap-south-1
+        serviceAccount:
+          name: external-dns # must match the role in Terraform
+        sources:
+          - ingress # read host names only from Ingress objects
+        domainFilters:
+          - og.shivdevops.cloud # ignore every other domain
+        policy: sync # also delete the record when the Ingress is gone
+        txtOwnerId: og-dev # delete only records with this owner
+        txtPrefix: "%{record_type}-owner." # keeps the owner record inside our zone
+        triggerLoopOnEvent: true # react at once, not only every minute
+        resources:
+          requests:
+            cpu: 10m
+            memory: 64Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-dns
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

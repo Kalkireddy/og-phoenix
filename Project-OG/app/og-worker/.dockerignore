@@ -1,0 +1,4 @@
+*
+!target/og-worker-*.jar       
+
+# ignore everything, then allow only the jar.

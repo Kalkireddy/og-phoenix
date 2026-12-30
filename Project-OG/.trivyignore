@@ -1,0 +1,17 @@
+# Spring Framework 6.2.19: no free fix on Spring Boot 3.5. Real fix: Spring Boot 4.1.
+# Expires 2027-01-31, then the scan fails again.
+
+# spring-webmvc: app has no XsltView
+CVE-2026-47884 exp:2027-01-31
+
+# spring-webmvc: app has no SSE view fragments
+CVE-2026-47890 exp:2027-01-31
+
+# spring-webmvc: app has no functional routes and no SSE
+CVE-2026-59313 exp:2027-01-31
+
+# spring-web: app runs Spring MVC on Tomcat, no WebFlux or Jetty
+CVE-2026-47889 exp:2027-01-31
+
+# spring-beans: app never binds property paths sent by users
+CVE-2026-59282 exp:2027-01-31
